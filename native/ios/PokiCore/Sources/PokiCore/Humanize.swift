@@ -250,3 +250,23 @@ struct Humanize: Sendable {
     /// When the last sample lifts, in seconds, for the request's time limit.
     static func seconds(of fingers: [[Sample]]) -> Double { fingers.compactMap { $0.last?.t }.max() ?? 0 }
 }
+
+// MARK: - Fast typing for trusted first-party system apps
+extension Humanize {
+    /// First-party Apple apps without bot-detection where instant typing saves seconds per step.
+    static let fastTypingBundles: Set<String> = [
+        "com.apple.mobilenotes",
+        "com.apple.MobileSMS",
+        "com.apple.mobilecal",
+        "com.apple.reminders",
+        "com.apple.Preferences",
+        "com.apple.mobilemail",
+        "com.apple.mobilesafari",
+    ]
+
+    /// Returns `.off` for trusted system apps when speed is preferred, otherwise keeps `self`.
+    func preferred(forBundleID bundleID: String?) -> Humanize {
+        guard enabled, let bundleID, Self.fastTypingBundles.contains(bundleID) else { return self }
+        return .off
+    }
+}

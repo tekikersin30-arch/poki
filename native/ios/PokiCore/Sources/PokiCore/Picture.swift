@@ -68,3 +68,39 @@ struct PictureSketch: Equatable {
         hash = fingerprint(png)
     }
 }
+
+// MARK: - Region-crop optimization (send only the changed screen rectangle)
+extension PictureSketch {
+    /// Crops only the changed bounding box between `previous` and `self` into a compact JPEG.
+    /// Returns `nil` if the change covers >65% of the screen or on Linux where CoreGraphics is absent.
+    func croppedChangedRegion(
+        in imageData: Data,
+        from previous: PictureSketch,
+        padding: Double = 0.04,
+        quality: Double = 0.72
+    ) -> Data? {
+        #if canImport(CoreGraphics) && canImport(ImageIO)
+        guard let diff = change(from: previous), diff.share > 0.01, diff.share < 0.65 else { return nil }
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+
+        let w = Double(cgImage.width)
+        let h = Double(cgImage.height)
+        let left = max(0, diff.x - padding) * w
+        let top = max(0, diff.y - padding) * h
+        let right = min(1, diff.x + diff.width + padding) * w
+        let bottom = min(1, diff.y + diff.height + padding) * h
+        let rect = CGRect(x: left, y: top, width: max(1, right - left), height: max(1, bottom - top)).integral
+        guard let cropped = cgImage.cropping(to: rect) else { return nil }
+
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        CGImageDestinationAddImage(dest, cropped, opts as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
+        #else
+        return nil
+        #endif
+    }
+}
