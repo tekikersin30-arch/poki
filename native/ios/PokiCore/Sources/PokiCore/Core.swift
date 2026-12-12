@@ -1876,6 +1876,7 @@ public final class PokiCore: @unchecked Sendable {
             healedNote = tryAutoHeal(actions: actions, screen: preScreen, app: preApp, key: traceKey)
             recordTrace(actions: actions, screen: preScreen, app: preApp, key: traceKey)
             recordSeenAndCheckpoint(actions: actions, preScreen: preScreen, app: preApp, key: traceKey)
+            ScreenEnhancer.recordTransition(pre: preScreen, post: output.numberedScreen, actions: actions)
         }
         if let screen = output.numberedScreen {
             lastNumberedScreen.value = screen
@@ -1883,6 +1884,7 @@ public final class PokiCore: @unchecked Sendable {
 
         if !output.isError {
             output.text = Self.compressScreenText(output.text, screen: output.numberedScreen ?? lastNumberedScreen.value, full: wantFull)
+            output.text = ScreenEnhancer.enhance(output.text, screen: output.numberedScreen ?? lastNumberedScreen.value, full: wantFull)
             let appID = output.readApp ?? output.observedApp ?? "unknown"
             let diffed = applyScreenDiff(text: output.text, app: appID, key: traceKey, full: wantFull)
             output.text = diffed.text
