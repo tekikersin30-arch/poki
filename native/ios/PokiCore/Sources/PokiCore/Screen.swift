@@ -209,7 +209,7 @@ func listable(_ elements: [Element], _ size: ScreenSize, includeUnlabeledImages:
     // The same element twice (an app that mirrors a control into a second accessibility element at
     // the same place with the same text, seen in WeChat) is listed once.
     var seen = Set<String>()
-    return elements.filter { e in
+    let filtered = elements.filter { e in
         let key = "\(e.type)|\(e.text)|\(Int(e.frame.x))|\(Int(e.frame.y))|\(Int(e.frame.width))|\(Int(e.frame.height))"
         guard seen.insert(key).inserted else { return false }
         // A web view is listed even with nothing in it: its page is what the model is after, and
@@ -226,6 +226,18 @@ func listable(_ elements: [Element], _ size: ScreenSize, includeUnlabeledImages:
         let centre = f.x + f.width / 2
         if f.y + f.height <= 64, centre > size.width / 4, centre < size.width * 3 / 4, size.width < 1000 { return false }
         return true
+    }
+
+    // Aynı türdeki iç içe metin girişi alt görünümlerini yut (collapseSameTypeTextInputChildren).
+    let textInputTypes: Set<String> = ["TextField", "SecureTextField", "SearchField"]
+    let inputParents = filtered.filter { textInputTypes.contains($0.type) && $0.end > $0.node }
+    guard !inputParents.isEmpty else { return filtered }
+
+    return filtered.filter { child in
+        guard textInputTypes.contains(child.type) else { return true }
+        return !inputParents.contains { parent in
+            parent.node != child.node && parent.type == child.type && parent.contains(child)
+        }
     }
 }
 
