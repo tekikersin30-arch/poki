@@ -25,8 +25,11 @@ extension PictureSketch {
         let top = max(0, diff.y - padding) * h
         let right = min(1, diff.x + diff.width + padding) * w
         let bottom = min(1, diff.y + diff.height + padding) * h
-        let rect = CGRect(x: left, y: top, width: max(1, right - left), height: max(1, bottom - top)).integral
-        guard let cropped = cgImage.cropping(to: rect) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        let rect = CGRect(x: left, y: top, width: max(1, right - left), height: max(1, bottom - top))
+            .integral
+            .intersection(bounds)
+        guard !rect.isEmpty, let cropped = cgImage.cropping(to: rect) else { return nil }
 
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
@@ -44,16 +47,16 @@ extension PictureSketch {
 extension Humanize {
     static let fastTypingBundles: Set<String> = [
         "com.apple.mobilenotes",
-        "com.apple.MobileSMS",
+        "com.apple.mobilesms",
         "com.apple.mobilecal",
         "com.apple.reminders",
-        "com.apple.Preferences",
+        "com.apple.preferences",
         "com.apple.mobilemail",
         "com.apple.mobilesafari",
     ]
 
     func preferred(forBundleID bundleID: String?) -> Humanize {
-        guard enabled, let bundleID, Self.fastTypingBundles.contains(bundleID) else { return self }
+        guard enabled, let bundleID, Self.fastTypingBundles.contains(bundleID.lowercased()) else { return self }
         return .off
     }
 }
