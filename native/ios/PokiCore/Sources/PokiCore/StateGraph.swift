@@ -1,4 +1,5 @@
 import Foundation
+import PokiCore
 
 /// Uygulama içi ekranları düğüm (Node), geçiş eylemlerini kenar (Edge) olarak tutan TAG-Nav durum grafiği.
 final class StateGraphStore: @unchecked Sendable {
@@ -37,8 +38,11 @@ final class StateGraphStore: @unchecked Sendable {
     private var graph = GraphDisk()
 
     init() {
-        let dir = FileManager.default.temporaryDirectory
-        let url = dir.appendingPathComponent("poki_state_graph.json")
+        let fm = FileManager.default
+        let baseDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
+        try? fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        let url = baseDir.appendingPathComponent("poki_state_graph.json")
         self.fileURL = url
         if let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode(GraphDisk.self, from: data) {
@@ -131,6 +135,8 @@ final class StateGraphStore: @unchecked Sendable {
             if graph.edges.count > 800 {
                 graph.edges.sort { ($0.hits, $0.updatedAt) > ($1.hits, $1.updatedAt) }
                 graph.edges.removeLast(graph.edges.count - 800)
+                let activeIDs = Set(graph.edges.flatMap { [$0.fromID, $0.toID] })
+                graph.nodes = graph.nodes.filter { activeIDs.contains($0.key) }
             }
         }
         persistLocked()
