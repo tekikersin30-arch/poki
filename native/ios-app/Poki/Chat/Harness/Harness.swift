@@ -257,22 +257,7 @@ enum Harness {
     /// card-capable app scope `card` to that app's dedicated kinds plus generic `list`; open-ended tasks
     /// with no named app keep all card kinds.
     static func resultCardMode(for task: String, rendersCards: Bool) -> ResultCardMode {
-        guard rendersCards else { return .none }
-        var namedApps: [String] = []
-        for segment in CapsuleText.segments(task) {
-            if case .app(let capsule, _) = segment {
-                let id = capsule.id.lowercased()
-                if !namedApps.contains(id) { namedApps.append(id) }
-            }
-        }
-        if !namedApps.isEmpty {
-            if namedApps.allSatisfy({ nonCardAppBundleIDs.contains($0) }) { return .none }
-            return .scoped(Set(namedApps.compactMap(DedicatedCardApp.matching(bundleID:))))
-        }
-        if task.range(of: #"https?://\S+"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return .none
-        }
-        return .all
+        return rendersCards ? .genericList : .none
     }
 
     /// The instructions for a task: the above, then the saved notes and the skills that fit it.
@@ -284,8 +269,8 @@ enum Harness {
                                             includeCountedScroll: Bool? = nil,
                                             includeCountedScrollReply: Bool? = nil,
                                             includeAutomaticUnlock: Bool = AppModel.automaticUnlockAvailable) -> (text: String, notes: [MemoryNote]) {
-        let countedScroll = includeCountedScroll ?? (MessageScrollTarget.parse(task)?.messageCount != nil)
-        let countedScrollReply = includeCountedScrollReply ?? countedScroll
+        includeCountedScroll ?? (MessageScrollTarget.parse(task)?.messageCount != nil)
+        falseincludeCountedScrollReply ?? countedScroll
         if inSplitView {
             var parts = [splitViewInstructions, screenScrollInstruction]
             if countedScroll { parts.append(countedScrollSection(includeReply: countedScrollReply)) }
@@ -304,24 +289,14 @@ enum Harness {
         // Matching skills sit in the brief below, so the first call can invoke the skill directly.
         // Poki is in front when a task starts, and finish_task brings Poki back when the task ends,
         // so saving a new skill happens in the same reply as finish_task.
-        parts.append("Start an app task with do {run: name} when a skill below fits, else do {launch: bundle id}, sending report_plan with that first action and updating currentStep as you progress. When an app's bundle id is not listed below, or a launch answers that no app with that bundle id is installed, call find_app {name} before anything else and launch the id it gives; never launch an id from memory. Say an app is not installed only after find_app says so, and then give the owner the App Store link it found. When find_app says more than one app could be the one, ask the owner which instead of picking. If find_app cannot read the installed apps, send do {button: \"home\"} by itself. Use the returned screen to swipe down on the Home Screen to search, then type the app's name and tap the matching result. Recommend an app the owner does not have only when the task really needs one that no installed app and the built-in browser (web tools) can do: find it with find_app {purpose}, name it, and give its App Store link; never install apps. When you already know the taps a part of the task takes, send them as one do {path: {goal, steps}} with each target named by the text it shows, in place of one call per tap. In a path, put expect: \"text\" on a step whose result you can name, dismiss: [...] for prompts that may be closed on the way, and read: [\"label\"] when the task is to read a value, so the whole task is one call. After a new app task succeeds, call finish_task together with skills {action: \"save\", name, description} named as the owner would ask for it.")
+        parts.append("""         Universal execution & speed rules:         1. Direct Launch: Start with do {run: name} when a skill fits, else do {launch: bundle id} (or find_app {name} first if unknown). Never swipe Home Screen or Spotlight to browse for apps; if find_app and launch fail, stop and report cleanly.         2. Batch Without Waiting: Combine consecutive steps that do not need a new screen read into one do {actions: [...]} batch instead of one call per tap.         3. Diff-Only & Minimal Images: Pass picture: false whenever numbered elements, tree: unchanged, or tree_diff suffice; request a screenshot only on ambiguous layouts or after a failure.         4. OTP Without Leaving App: For SMS verification codes, wait briefly and tap the iOS QuickType keyboard suggestion or read the top notification banner on the current screen instead of switching apps.         5. Single-Shot Forms: Fill multiple visible fields on the same screen in one do batch using {tap} + {type, via: "paste"} (prefer via: "paste" for Turkish/multi-word text).         6. Single-Shot Search: Chain {tap: searchRef}, {type: query, ref: searchRef, via: "paste"}, and {key: "return"} in one do call.         7. Menu Paths: Use do {path: {goal, steps: [...]}} with expect/dismiss/read for known multi-screen menus instead of step-by-step look loops.         8. Single-Shot Sliders: Use {adjust: {ref, value, min, max}} for sliders, volume, or brightness in one action.         9. Reflector Feedback: On [Denetçi: ...] warnings or repeated failures, never repeat the same target—change approach or go back.         Call finish_task together with skills {action: "save", name, description} after a new workflow succeeds.         """)
         if asking {
             parts.append("Ask with ask_user before the first action only when the owner's words can mean two different tasks (such as a train ticket or a flight), when the owner says they are unsure between the web and an app (even if they name an app), or when installed apps listed for this iPhone show several apps for the task and neither the owner's words nor their saved notes pick one. Keep each ask_user question within two lines (about 30 Chinese characters, or equally brief in English), because the Lock Screen shows only the question itself; put extra details in your reply text.")
             // Two kinds of unclear: an operation the model settles by trying, and a choice made for the
             // owner, which it takes when something gives a default and asks with ask_user otherwise.
             parts.append("Settle every operation yourself: where to tap, what a page holds, and which route or app to use unless the owner expresses uncertainty or several installed apps are listed; try it and look. When the owner says they are unsure between the web and an app, ask with ask_user before acting even if they named an app. Otherwise use the app the owner named. When they named none, use the one their saved notes name; ask which app with ask_user when the installed apps listed for this iPhone (in this prompt or find_app), the screen, or the saved notes show several apps for the task and nothing says which the owner uses, else use the usual app for the task and name it in your reply. A choice is a pick made for the owner, such as which hospital branch and department, a date or time they did not give, which of two contacts with the same name, or which product option. Take a choice yourself when their words, the saved notes or the screen give a default for it (a usual or nearest store, a size already selected, the default address or payment), and name what you chose in your reply. Ask the owner with ask_user about every other choice that costs money or is hard to undo, and about what to do when the app they named is not installed: one choice per call, on the page that shows its options, before the step that submits it. Keep each answer with skills {action: \"remember\", text} so the next task of its kind starts from it.")
         }
-        if AutomationPath.current == .inProcess, let placement = PKInProcess.shared().duoPlacement() {
-            if placement == "fullscreen" {
-                parts.append("Poki is full screen on Duo. Use the normal app task flow without selecting a pane.")
-            } else if placement == "split-unknown" {
-                parts.append("Poki is in Duo Split View and the task's side is not confirmed yet. Start with look without a pane argument. Wait for the read to confirm the task's app and pane before sending input. Ask the owner for help if the side stays unconfirmed.")
-            } else {
-                let target = placement == "left" ? "right" : "left"
-                parts.append("Poki starts in the \(placement) pane of Duo Split View. Use do {launch: bundle id} to open the requested app. Use look without a pane argument to confirm the app is in the \(target) pane before interacting. If you cannot confirm the app, ask the owner to open it in that pane. The task stays in the \(target) pane even when the owner replaces Poki with another app. Do not go Home, use a fresh launch, or drag across panes.")
-            }
-        }
-        // A model decides approvals from what the owner said. A refused step goes through once the
+                // A model decides approvals from what the owner said. A refused step goes through once the
         // owner says yes to it, so the agent asks in words and tries again.
         if ApprovalClassifier.mode == .reply {
             parts.append(replyApprovals + (asking ? " Ask this in your reply, never with ask_user: ask_user is for choices, not permission." : ""))
@@ -386,8 +361,8 @@ enum Harness {
     /// The current permission determines which ones are declared for each request.
     static func toolSpecs(inSplitView: Bool, includeScreenHistory: Bool,
                           includeMemoryAttribution: Bool = true,
-                          includeCountedScroll: Bool = true,
-                          includeCountedScrollReply: Bool = true,
+                          includeCountedScroll: Bool = false,
+                          includeCountedScrollReply: Bool = false,
                           includePersonalContext: Bool = true,
                           includeAskUser: Bool = false,
                           resultCardMode: ResultCardMode = .all) -> [ToolSpec] {
