@@ -107,6 +107,12 @@ enum ScreenEnhancer {
             result.append("collapsed_children: \(droppedChildRefs.count) text lines merged into cells")
         }
         result.append(contentsOf: footerLines)
+        if let screen {
+            let hints = sharedGraph.availableTransitions(for: screen)
+            if !hints.isEmpty {
+                result.append("known_routes: \(hints.joined(separator: " | "))")
+            }
+        }
         return result.joined(separator: "\n")
     }
 
@@ -141,9 +147,3 @@ enum ScreenEnhancer {
         )
     }
 }
-        if let screen {
-                        let hints = sharedGraph.availableTransitions(for: screen)
-                        if !hints.isEmpty {
-                                            result.append("known_routes: \(hints.joined(separator: " | "))")
-                        }
-        }
