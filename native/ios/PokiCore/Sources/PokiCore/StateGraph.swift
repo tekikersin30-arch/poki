@@ -19,7 +19,37 @@ final class StateGraphStore: @unchecked Sendable {
         var anchorIdentifier: String?
         var anchorType: String?
         var hits: Int
+        var failures: Int
         var updatedAt: Date
+
+        init(fromID: String, toID: String, bundleID: String, actionJSON: String,
+             anchorLabel: String?, anchorIdentifier: String?, anchorType: String?,
+             hits: Int, failures: Int = 0, updatedAt: Date) {
+            self.fromID = fromID
+            self.toID = toID
+            self.bundleID = bundleID
+            self.actionJSON = actionJSON
+            self.anchorLabel = anchorLabel
+            self.anchorIdentifier = anchorIdentifier
+            self.anchorType = anchorType
+            self.hits = hits
+            self.failures = failures
+            self.updatedAt = updatedAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            fromID = try c.decode(String.self, forKey: .fromID)
+            toID = try c.decode(String.self, forKey: .toID)
+            bundleID = try c.decode(String.self, forKey: .bundleID)
+            actionJSON = try c.decode(String.self, forKey: .actionJSON)
+            anchorLabel = try c.decodeIfPresent(String.self, forKey: .anchorLabel)
+            anchorIdentifier = try c.decodeIfPresent(String.self, forKey: .anchorIdentifier)
+            anchorType = try c.decodeIfPresent(String.self, forKey: .anchorType)
+            hits = try c.decode(Int.self, forKey: .hits)
+            failures = try c.decodeIfPresent(Int.self, forKey: .failures) ?? 0
+            updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        }
     }
 
     private struct GraphDisk: Codable {
@@ -34,6 +64,7 @@ final class StateGraphStore: @unchecked Sendable {
     ]
 
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "poki.stategraph.io", qos: .utility)
     private let fileURL: URL?
     private var graph = GraphDisk()
 
@@ -52,7 +83,9 @@ final class StateGraphStore: @unchecked Sendable {
 
     private func persistLocked() {
         guard let url = fileURL, let data = try? JSONEncoder().encode(graph) else { return }
-        try? data.write(to: url, options: .atomic)
+        ioQueue.async {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     private static func fnv1a64(_ string: String) -> String {
@@ -119,6 +152,7 @@ final class StateGraphStore: @unchecked Sendable {
             $0.fromID == fromID && $0.toID == toID && $0.actionJSON == actionJSON
         }) {
             graph.edges[idx].hits += 1
+            graph.edges[idx].failures = 0
             graph.edges[idx].updatedAt = now
         } else {
             graph.edges.append(StateEdge(
@@ -130,10 +164,11 @@ final class StateGraphStore: @unchecked Sendable {
                 anchorIdentifier: anchorIdentifier,
                 anchorType: anchorType,
                 hits: 1,
+                failures: 0,
                 updatedAt: now
             ))
             if graph.edges.count > 800 {
-                graph.edges.sort { ($0.hits, $0.updatedAt) > ($1.hits, $1.updatedAt) }
+                graph.edges.sort { ($0.hits - $0.failures * 2, $0.updatedAt) > ($1.hits - $1.failures * 2, $1.updatedAt) }
                 graph.edges.removeLast(graph.edges.count - 800)
                 let activeIDs = Set(graph.edges.flatMap { [$0.fromID, $0.toID] })
                 graph.nodes = graph.nodes.filter { activeIDs.contains($0.key) }
@@ -142,13 +177,44 @@ final class StateGraphStore: @unchecked Sendable {
         persistLocked()
     }
 
+    func recordFailure(fromID: String, toID: String, actionJSON: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let idx = graph.edges.firstIndex(where: {
+            $0.fromID == fromID && $0.toID == toID && $0.actionJSON == actionJSON
+        }) else { return }
+        graph.edges[idx].failures += 1
+        if graph.edges[idx].failures >= 3 {
+            graph.edges.remove(at: idx)
+            let activeIDs = Set(graph.edges.flatMap { [$0.fromID, $0.toID] })
+            graph.nodes = graph.nodes.filter { activeIDs.contains($0.key) }
+        }
+        persistLocked()
+    }
+
+    func availableTransitions(for screen: PokiCore.NumberedScreen, limit: Int = 3) -> [String] {
+        let currentID = Self.nodeID(for: screen)
+        lock.lock()
+        let edges = graph.edges
+            .filter { $0.fromID == currentID && $0.bundleID == screen.bundleID && $0.failures < 3 }
+            .sorted { ($0.hits - $0.failures * 2, $0.updatedAt) > ($1.hits - $1.failures * 2, $1.updatedAt) }
+        let nodes = graph.nodes
+        lock.unlock()
+
+        return edges.prefix(limit).compactMap { edge in
+            let target = nodes[edge.toID]?.topLabels.prefix(2).joined(separator: ", ") ?? edge.toID
+            let via = edge.anchorLabel ?? edge.anchorIdentifier ?? "action"
+            return "\"\(via)\" -> [\(target)]"
+        }
+    }
+
     func shortestPath(bundleID: String, fromID: String, targetLabel: String, maxDepth: Int = 8) -> [StateEdge]? {
         let needle = targetLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return nil }
 
         lock.lock()
         let nodes = graph.nodes
-        let edges = graph.edges.filter { $0.bundleID == bundleID }
+        let edges = graph.edges.filter { $0.bundleID == bundleID && $0.failures < 3 }
         lock.unlock()
 
         var adj: [String: [StateEdge]] = [:]
@@ -165,7 +231,7 @@ final class StateGraphStore: @unchecked Sendable {
                 return current.path
             }
             guard current.path.count < maxDepth else { continue }
-            for edge in (adj[current.nodeID] ?? []).sorted(by: { $0.hits > $1.hits }) {
+            for edge in (adj[current.nodeID] ?? []).sorted(by: { ($0.hits - $0.failures * 2) > ($1.hits - $1.failures * 2) }) {
                 if visited.insert(edge.toID).inserted {
                     queue.append((edge.toID, current.path + [edge]))
                 }
