@@ -141,3 +141,9 @@ enum ScreenEnhancer {
         )
     }
 }
+        if let screen {
+                        let hints = sharedGraph.availableTransitions(for: screen)
+                        if !hints.isEmpty {
+                                            result.append("known_routes: \(hints.joined(separator: " | "))")
+                        }
+        }
