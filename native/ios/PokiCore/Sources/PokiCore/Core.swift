@@ -390,6 +390,26 @@ public final class PokiCore: @unchecked Sendable {
         let name: String
         var steps: [RecordedMacroStep]
         var savedAt: Date
+        var failures: Int
+
+        enum CodingKeys: String, CodingKey {
+            case name, steps, savedAt, failures
+        }
+
+        init(name: String, steps: [RecordedMacroStep], savedAt: Date, failures: Int = 0) {
+            self.name = name
+            self.steps = steps
+            self.savedAt = savedAt
+            self.failures = failures
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            steps = try c.decode([RecordedMacroStep].self, forKey: .steps)
+            savedAt = try c.decode(Date.self, forKey: .savedAt)
+            failures = try c.decodeIfPresent(Int.self, forKey: .failures) ?? 0
+        }
     }
 
     private struct PendingMacroRepair: Sendable {
@@ -426,6 +446,14 @@ public final class PokiCore: @unchecked Sendable {
         func save(_ macro: LocalMacro) {
             lock.lock(); defer { lock.unlock() }
             macros[macro.name.lowercased()] = macro
+            if macros.count > 100 {
+                let sorted = macros.sorted {
+                    ($0.value.failures, $0.value.savedAt) > ($1.value.failures, $1.value.savedAt)
+                }
+                for (k, _) in sorted.prefix(macros.count - 100) {
+                    macros.removeValue(forKey: k)
+                }
+            }
             persistLocked()
         }
 
@@ -451,10 +479,36 @@ public final class PokiCore: @unchecked Sendable {
             let key = macroName.lowercased()
             guard var macro = macros[key], index >= 0, index < macro.steps.count else { return false }
             macro.steps[index] = newStep
+            macro.failures = 0
             macro.savedAt = Date()
             macros[key] = macro
             persistLocked()
             return true
+        }
+
+        func recordSuccess(_ name: String) {
+            lock.lock(); defer { lock.unlock() }
+            let key = name.lowercased()
+            guard var macro = macros[key], macro.failures > 0 else { return }
+            macro.failures = 0
+            macro.savedAt = Date()
+            macros[key] = macro
+            persistLocked()
+        }
+
+        func recordFailure(_ name: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            let key = name.lowercased()
+            guard var macro = macros[key] else { return false }
+            macro.failures += 1
+            if macro.failures >= 3 {
+                macros.removeValue(forKey: key)
+                persistLocked()
+                return true
+            }
+            macros[key] = macro
+            persistLocked()
+            return false
         }
     }
 
@@ -1819,6 +1873,7 @@ public final class PokiCore: @unchecked Sendable {
 
                 if let anchor = step.anchor, let current = lastNumberedScreen.value {
                     guard let matchedRef = Self.resolveSemanticRef(anchor: anchor, in: current) else {
+                        let pruned = macroStore.recordFailure(macro.name)
                         var snap = await computer.look(full: false, pane: nil, session: session, local: local, expectedApps: nil, localTask: localTask)
                         if let s = snap.numberedScreen { lastNumberedScreen.value = s }
                         snap.text = Self.compressScreenText(snap.text, screen: snap.numberedScreen, full: false)
@@ -1826,8 +1881,13 @@ public final class PokiCore: @unchecked Sendable {
                         if let jpeg = snap.jpeg, let els = (snap.numberedScreen ?? lastNumberedScreen.value)?.elements {
                             snap.jpeg = Self.annotateSetOfMark(jpeg: jpeg, elements: els, full: false)
                         }
-                        pendingRepair.update { $0[traceKey] = PendingMacroRepair(macroName: macro.name, failedIndex: idx, primaryAction: Self.primaryActionKind(actJSON)) }
-                        snap.text = "macro_failed: \"\(macro.name)\" could not find target (\(anchor.label ?? anchor.identifier ?? "ref")) at step \(idx + 1)/\(macro.steps.count). Fix this step from current screen.\n" + snap.text
+                        if pruned {
+                            pendingRepair.update { $0[traceKey] = nil }
+                            snap.text = "macro_failed: \"\(macro.name)\" could not find target (\(anchor.label ?? anchor.identifier ?? "ref")) at step \(idx + 1)/\(macro.steps.count) (macro_pruned: removed after 3 failures). Continue manually.\n" + snap.text
+                        } else {
+                            pendingRepair.update { $0[traceKey] = PendingMacroRepair(macroName: macro.name, failedIndex: idx, primaryAction: Self.primaryActionKind(actJSON)) }
+                            snap.text = "macro_failed: \"\(macro.name)\" could not find target (\(anchor.label ?? anchor.identifier ?? "ref")) at step \(idx + 1)/\(macro.steps.count). Fix this step from current screen.\n" + snap.text
+                        }
                         snap.isError = true
                         return snap
                     }
@@ -1863,17 +1923,24 @@ public final class PokiCore: @unchecked Sendable {
 
                 if let screen = res.numberedScreen { lastNumberedScreen.value = screen }
                 if res.isError {
+                    let pruned = macroStore.recordFailure(macro.name)
                     var failed = res
                     failed.text = Self.compressScreenText(failed.text, screen: failed.numberedScreen ?? lastNumberedScreen.value, full: false)
                     failed = Self.applyPicture(pictureChoice, to: failed, png: computer.lastPNG)
                     if let jpeg = failed.jpeg, let els = (failed.numberedScreen ?? lastNumberedScreen.value)?.elements {
                         failed.jpeg = Self.annotateSetOfMark(jpeg: jpeg, elements: els, full: false)
                     }
-                    pendingRepair.update { $0[traceKey] = PendingMacroRepair(macroName: macro.name, failedIndex: idx, primaryAction: Self.primaryActionKind(actJSON)) }
-                    failed.text = "macro_failed: \"\(macro.name)\" stopped at step \(idx + 1)/\(macro.steps.count). Fix from current screen.\n" + failed.text
+                    if pruned {
+                        pendingRepair.update { $0[traceKey] = nil }
+                        failed.text = "macro_failed: \"\(macro.name)\" stopped at step \(idx + 1)/\(macro.steps.count) (macro_pruned: removed after 3 failures). Continue manually.\n" + failed.text
+                    } else {
+                        pendingRepair.update { $0[traceKey] = PendingMacroRepair(macroName: macro.name, failedIndex: idx, primaryAction: Self.primaryActionKind(actJSON)) }
+                        failed.text = "macro_failed: \"\(macro.name)\" stopped at step \(idx + 1)/\(macro.steps.count). Fix from current screen.\n" + failed.text
+                    }
                     return failed
                 }
             }
+            macroStore.recordSuccess(macro.name)
             return ToolResult(text: "macro_completed: \"\(macro.name)\" (\(macro.steps.count) steps executed locally without LLM calls).", jpeg: nil)
         }
 
