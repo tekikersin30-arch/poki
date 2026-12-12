@@ -948,6 +948,64 @@ public final class PokiCore: @unchecked Sendable {
         return "[REFLECTION] Adım başarısız oldu. Aynı eylemi tekrar etmek yerine güncel ekranı inceleyip (look / back / scroll) alternatif bir yol seç."
     }
 
+    private static func extractOCRLine(from item: RecognizedText) -> String? {
+        var foundText: String?
+        var cx: Int?
+        var cy: Int?
+        for child in Mirror(reflecting: item).children {
+            if foundText == nil, let s = child.value as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { foundText = t }
+            }
+            if cx == nil {
+                #if canImport(CoreGraphics)
+                if let r = child.value as? CGRect, r.width > 0, r.height > 0 {
+                    cx = Int(r.midX.rounded())
+                    cy = Int(r.midY.rounded())
+                    continue
+                }
+                #endif
+                var x: Double?, y: Double?, w: Double?, h: Double?
+                for sub in Mirror(reflecting: child.value).children {
+                    let v: Double?
+                    if let d = sub.value as? Double { v = d }
+                    else if let i = sub.value as? Int { v = Double(i) }
+                    else {
+                        #if canImport(CoreGraphics)
+                        v = (sub.value as? CGFloat).map(Double.init)
+                        #else
+                        v = nil
+                        #endif
+                    }
+                    switch sub.label {
+                    case "x", "minX": x = v
+                    case "y", "minY": y = v
+                    case "width", "w": w = v
+                    case "height", "h": h = v
+                    default: break
+                    }
+                }
+                if let x, let y, let w, let h, w > 0, h > 0 {
+                    cx = Int((x + w / 2.0).rounded())
+                    cy = Int((y + h / 2.0).rounded())
+                }
+            }
+        }
+        guard let text = foundText else { return nil }
+        if let cx, let cy {
+            return "- \"\(text)\" @ [\(cx), \(cy)]"
+        }
+        return "- \"\(text)\""
+    }
+
+    private func visionOCRFallback(screen: NumberedScreen?, png: Data?) async -> String? {
+        guard (screen?.elements.count ?? 0) <= 3, let png, let host else { return nil }
+        guard let items = await host.recognizeText(inPNG: png), !items.isEmpty else { return nil }
+        let lines = items.prefix(35).compactMap { Self.extractOCRLine(from: $0) }
+        guard !lines.isEmpty else { return nil }
+        return "[VISION OCR FALLBACK - ağaç yetersiz, ekrandaki yazılar ve koordinatlar]:\n" + lines.joined(separator: "\n")
+    }
+
     private func tappedLabel(in action: JSON, preScreen: NumberedScreen?) -> String? {
         if let s = action["tap_by_text"]?.string ?? action["tap_by_text"]?["text"]?.string ?? action["tap_by_text"]?["label"]?.string {
             return s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2010,6 +2068,9 @@ public final class PokiCore: @unchecked Sendable {
             if diffed.unchanged, args["picture"] == nil {
                 output.jpeg = nil
                 output.text += "\npicture: skipped (screen unchanged)"
+            }
+            if !diffed.unchanged, let ocrBlock = await visionOCRFallback(screen: output.numberedScreen ?? lastNumberedScreen.value, png: computer.lastPNG) {
+                output.text += "\n" + ocrBlock
             }
             output.text = annotateSeenItems(in: output.text, key: traceKey)
             if let screenHint = detectPopupOrProtectedScreen(text: output.text, screen: output.numberedScreen ?? lastNumberedScreen.value, hasJPEG: output.jpeg != nil) {
