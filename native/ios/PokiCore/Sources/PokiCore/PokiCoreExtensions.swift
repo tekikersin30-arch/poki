@@ -6,38 +6,6 @@ import CoreGraphics
 import ImageIO
 #endif
 
-// MARK: - Adım 6: Midscene-style in-place step healing
-extension SkillStore {
-    @discardableResult
-    public func healStep(
-        skillNamed name: String,
-        stepIndex: Int,
-        newTarget: SkillTarget,
-        by: String = SkillStore.owner
-    ) -> Bool {
-        return update(name, by: by) { skill in
-            guard skill.steps.indices.contains(stepIndex) else { return }
-            var step = skill.steps[stepIndex]
-            if let oldTarget = step.target, oldTarget != newTarget {
-                var alternatives = step.also ?? []
-                if !alternatives.contains(oldTarget) {
-                    alternatives.append(oldTarget)
-                }
-                if alternatives.count > 4 {
-                    alternatives = Array(alternatives.suffix(4))
-                }
-                step.also = alternatives
-            }
-            step.target = newTarget
-            skill.steps[stepIndex] = step
-            skill.failuresInARow = 0
-            skill.lastStop = nil
-            skill.fixes = (skill.fixes ?? 0) + 1
-            skill.updated = Date()
-        }
-    }
-}
-
 // MARK: - Adım 7: AppAgent-style per-app element guide notes
 extension SkillStore {
     @discardableResult
