@@ -17,7 +17,10 @@ enum ScreenEnhancer {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
         var idx = trimmed.startIndex
-        if trimmed[idx] == "+" || trimmed[idx] == "~" || trimmed[idx] == "[" {
+        if trimmed[idx] == "+" || trimmed[idx] == "~" {
+            idx = trimmed.index(after: idx)
+        }
+        if idx < trimmed.endIndex, trimmed[idx] == "[" {
             idx = trimmed.index(after: idx)
         }
         var digits = ""
@@ -42,7 +45,6 @@ enum ScreenEnhancer {
         guard !full, let elements = screen?.elements, !elements.isEmpty else { return text }
 
         let isLandscape = elements.values.contains { $0.frame.x + $0.frame.width > 450 }
-        let viewW = isLandscape ? 852.0 : 393.0
         let viewH = isLandscape ? 393.0 : 852.0
 
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -72,10 +74,13 @@ enum ScreenEnhancer {
         if !cellItems.isEmpty {
             for item in itemLines {
                 guard collapsibleChildTypes.contains(item.el.type) else { continue }
-                let labelText = item.el.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let labelText = (item.el.label ?? item.el.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !labelText.isEmpty else { continue }
                 if let parentCell = cellItems.first(where: { $0.ref != item.ref && containsCenter($0.el, item.el) }) {
-                    extraByCellRef[parentCell.ref, default: []].append(labelText)
+                    if !parentCell.line.localizedCaseInsensitiveContains(labelText),
+                       !(extraByCellRef[parentCell.ref]?.contains(where: { $0.caseInsensitiveCompare(labelText) == .orderedSame }) ?? false) {
+                        extraByCellRef[parentCell.ref, default: []].append(labelText)
+                    }
                     droppedChildRefs.insert(item.ref)
                 }
             }
@@ -94,7 +99,7 @@ enum ScreenEnhancer {
 
         // 2) Salience Sıralaması (10 öğe sınırı yok; tüm öğeler korunur)
         let sortedItems = mergedItems.sorted { a, b in
-            score(a.el, viewW: viewW, viewH: viewH) > score(b.el, viewW: viewW, viewH: viewH)
+            score(a.el, viewH: viewH) > score(b.el, viewH: viewH)
         }
 
         var result = headerLines + sortedItems.map(\.line)
@@ -105,7 +110,7 @@ enum ScreenEnhancer {
         return result.joined(separator: "\n")
     }
 
-    private static func score(_ el: Element, viewW: Double, viewH: Double) -> Double {
+    private static func score(_ el: Element, viewH: Double) -> Double {
         let interactiveBonus = interactiveTypes.contains(el.type) ? 1000.0 : 0.0
         let areaScore = min(el.frame.width * el.frame.height, 40_000.0) / 1000.0
         let cy = el.frame.y + el.frame.height / 2.0
