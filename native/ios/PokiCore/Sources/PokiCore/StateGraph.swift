@@ -1,5 +1,4 @@
 import Foundation
-import PokiCore
 
 /// Uygulama içi ekranları düğüm (Node), geçiş eylemlerini kenar (Edge) olarak tutan TAG-Nav durum grafiği.
 final class StateGraphStore: @unchecked Sendable {
