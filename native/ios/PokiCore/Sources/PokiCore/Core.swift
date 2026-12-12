@@ -933,6 +933,21 @@ public final class PokiCore: @unchecked Sendable {
         }
     }
 
+    private static func reflectionHint(for errorText: String, actions: [JSON]) -> String? {
+        let lower = errorText.lowercased()
+        guard !lower.contains("[reflection]"), !lower.contains("[anti-loop uyarısı]") else { return nil }
+        if lower.contains("not found") || lower.contains("bulunamadı") || lower.contains("no element") || lower.contains("could not find") {
+            return "[REFLECTION] Hedef öğe mevcut ekranda bulunamadı. Aynı ref numarasını tekrarlama; 1) {tap_by_text: \"...\"} veya scroll_to dene, 2) look ile güncel ekranı oku, 3) Klavye veya açılır pencere engelliyorsa kapat."
+        }
+        if lower.contains("timeout") || lower.contains("timed out") || lower.contains("unhealthy") || lower.contains("wedged") {
+            return "[REFLECTION] İşlem zaman aşımına uğradı veya uygulama yanıt vermiyor. Bir kez {launch: ..., fresh: true} ile taze başlat veya Safari/web üzerinden alternatif yol dene."
+        }
+        if actions.contains(where: { $0["tap"] != nil || $0["tap_by_text"] != nil }) {
+            return "[REFLECTION] Dokunma başarısız oldu. Tekrar denemeden önce: ekran kaymış olabilir (look), öğe aşağıda kalmış olabilir (scroll_to) veya {back: true} ile bir önceki ekrana dönmek gerekebilir."
+        }
+        return "[REFLECTION] Adım başarısız oldu. Aynı eylemi tekrar etmek yerine güncel ekranı inceleyip (look / back / scroll) alternatif bir yol seç."
+    }
+
     private func tappedLabel(in action: JSON, preScreen: NumberedScreen?) -> String? {
         if let s = action["tap_by_text"]?.string ?? action["tap_by_text"]?["text"]?.string ?? action["tap_by_text"]?["label"]?.string {
             return s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2021,6 +2036,24 @@ public final class PokiCore: @unchecked Sendable {
                     output.isError = true
                 }
             }
+        } else if name == "do" {
+            let errVerdict = loopGuards.update { map -> AntiLoopGuard.Verdict in
+                var guardState = map[traceKey] ?? AntiLoopGuard()
+                let v = guardState.recordError()
+                map[traceKey] = guardState
+                return v
+            }
+            switch errVerdict {
+            case .ok:
+                if let hint = Self.reflectionHint(for: output.text, actions: actions) {
+                    output.text += "\n" + hint
+                }
+            case .warn(let msg):
+                output.text += "\n" + msg
+            case .abort(let msg):
+                Self.playCompletionAlert(aborted: true)
+                output.text += "\n" + msg
+            }
         }
 
         if let inside = computer.lastCallTook, now() - received - inside > 2 {
@@ -2130,6 +2163,7 @@ struct AntiLoopGuard {
     private var recentHashes: [UInt64] = []
     private var sameScreenStreak: Int = 0
     private var sameActionStreak: Int = 0
+    private var consecutiveErrors: Int = 0
     private var lastActionSignature: String = ""
 
     let warnThreshold: Int = 3
@@ -2139,10 +2173,23 @@ struct AntiLoopGuard {
         recentHashes.removeAll()
         sameScreenStreak = 0
         sameActionStreak = 0
+        consecutiveErrors = 0
         lastActionSignature = ""
     }
 
+    mutating func recordError() -> Verdict {
+        consecutiveErrors += 1
+        if consecutiveErrors >= 4 {
+            return .abort("[REFLECTION - DURDURULDU] Üst üste \(consecutiveErrors) hata alındı. Mevcut yaklaşım çalışmıyor; işlemi durdurup alternatif bir yol (uygulamayı yeniden başlatma veya Safari/web) dene.")
+        }
+        if consecutiveErrors >= 2 {
+            return .warn("[REFLECTION] Üst üste \(consecutiveErrors) hata alındı. Aynı adımı tekrarlama: 1) {back: true} ile geri dön veya ekranı kaydır, 2) Ref yerine {tap_by_text} kullan, 3) Uygulama donduysa fresh launch veya Safari dene.")
+        }
+        return .ok
+    }
+
     mutating func evaluate(screenText: String, actionSignature: String) -> Verdict {
+        consecutiveErrors = 0
         let hash = fnv1a64(screenText)
         let isSameScreen = (recentHashes.last == hash)
         let isSameAction = (!actionSignature.isEmpty && actionSignature == lastActionSignature)
@@ -2162,8 +2209,8 @@ struct AntiLoopGuard {
 
         if sameScreenStreak >= warnThreshold || sameActionStreak >= 2 {
             return .warn(
-                "[ANTI-LOOP UYARISI] Son \(max(sameScreenStreak, sameActionStreak)) hamlede ekran değişmedi. " +
-                "Aynı öğeye tekrar dokunma; ekranı kaydır, geri git veya farklı bir yol dene."
+                "[REFLECTION / ANTI-LOOP] Son \(max(sameScreenStreak, sameActionStreak)) hamlede ekran değişmedi. " +
+                "Aynı öğeye tekrar dokunma: 1) {scroll_to} veya swipe dene, 2) {back: true} ile geri dön, 3) Uygulama donduysa fresh launch veya Safari'ye geç."
             )
         }
 
@@ -2173,8 +2220,8 @@ struct AntiLoopGuard {
                recentHashes[n - 2] == recentHashes[n - 4] &&
                recentHashes[n - 1] != recentHashes[n - 2] {
                 return .warn(
-                    "[ANTI-LOOP UYARISI] İki ekran arasında gidip geliyorsun (A-B-A-B döngüsü). " +
-                    "Mevcut yaklaşımı bırakıp alternatif bir adım dene."
+                    "[REFLECTION / ANTI-LOOP] İki ekran arasında gidip geliyorsun (A-B-A-B döngüsü). " +
+                    "Mevcut rotayı bırakıp {back: true}, arama çubuğu veya Safari üzerinden alternatif bir adım dene."
                 )
             }
         }
@@ -2191,4 +2238,3 @@ struct AntiLoopGuard {
         return hash
     }
 }
-tamam mı bu 
