@@ -78,3 +78,36 @@ Sekiz modül arasındaki veri akışı tek yönlü ve çakışmasızdır (`Poki.
 | **Harici USB HID (ESP32-S3)** | Çok hızlı (~120–250 ms) | Düşük–Orta (tek seferlik donanım + firmware) | İmzalamasız, jailbreaksiz donanım düzeyinde fare/klavye enjeksiyonu; `Allow Paste` dahil sistem uyarılarını aşar | AssistiveTouch ve ekran yansıtma gerekir; DRM/parola ekranları yansımaz; USB-C portunu meşgul eder |
 
 **Önerilen Mimari Tercih:** Geliştirme ve derin AX ağacı doğrulaması için **Mac + XCUITest/WDA**; imzalama derdi olmadan gerçek cihazda kesintisiz, sistem uyarılarına takılmayan otonom çalıştırma için ise **USB HID + Ekran Yansıtma** (veya Mac bağımlılığı sorun değilse **iPhone Mirroring + OCR/CGEvent**) katmanının `DeviceDriver` protokolü arkasına bağlanması en kararlı sonucu verir.
+
+
+---
+
+## 4. Kaynak Koddaki Karşılığı (PokiAgent)
+
+Sekiz modül `native/ios/PokiCore/Sources/PokiAgent/` altında, `Package.swift` içindeki `PokiAgent` hedefi olarak durur. Hepsi Foundation-only'dir (UIKit/CoreGraphics yok), Linux'ta derlenir. İsimler PokiCore'un kendi türleriyle çakışmasın diye `Poki…` öneki taşır; cihaz tarafı `PokiDeviceDriver`, model tarafı `PokiDecisionModel` protokolünün arkasındadır.
+
+| README modülü | Dosya | Ana türler |
+| :--- | :--- | :--- |
+| **Core** | `PokiAgent/Core.swift` | `PokiAction`, `PokiElement`, `PokiPoint/Rect/Size/Frame`, `PokiSnapshot`, `PokiDeviceDriver`, `PokiDecisionModel`, `PokiApprovalGate` |
+| **Routines** | `PokiAgent/Routines.swift` | `PokiTextNormalizer`, `PokiAppFinder` |
+| **Screen** | `PokiAgent/Screen.swift` | `PokiSafePoint`, `PokiScreenNumberer`, `PokiSettleDetector`, `PokiScreenReader`, `PokiLoadingDetector`, `PokiCriticalNote` |
+| **StateGraph** | `PokiAgent/StateGraph.swift` | `PokiStateGraph` |
+| **Humanize** | `PokiAgent/Humanize.swift` | `PokiVerifiedClipboard` |
+| **ActionReflector** | `PokiAgent/ActionReflector.swift` | `PokiActionReflector` |
+| **MemoryPages** | `PokiAgent/MemoryPages.swift` | `PokiShortMemory` |
+| **PiLoop** | `PokiAgent/PiLoop.swift` | `PokiPiLoop` |
+| Cihaz sürücüsü | `PokiAgent/WDADriver.swift` | `PokiWDADriver` (PokiCore `Runner` üzerinde WDA) |
+
+Kök `Poki.swift` emekliye ayrıldı; yalnızca bu eşlemeyi gösteren bir not bırakıldı.
+
+**Kullanım iskeleti:**
+
+```swift
+let runner = Runner(url: URL(string: "http://127.0.0.1:8100")!)
+let driver = PokiWDADriver(runner: runner)
+driver.appInventory = { await InstalledApps.shared.listApps() }   // uygulama envanteri
+let loop = PokiPiLoop(driver: driver, model: myModel)
+let out = try await loop.run(goal: "WhatsApp'ta Ayşe'ye yarın 14:00'te buluşalım yaz", userApprovedWrite: true)
+```
+
+**Derleme:** `swift build --package-path native/ios/PokiCore`
