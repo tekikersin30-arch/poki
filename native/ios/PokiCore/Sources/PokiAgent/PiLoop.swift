@@ -8,7 +8,7 @@ import Foundation
 //
 // Two stalls in a row on the same settled screen: System 1's long context is dropped,
 // System 2 is asked with the one-line goal and the two moves that failed marked YASAKLI,
-// and after its move works its heavy context is dropped again and System 1 is back.
+// and once its move works its heavy context is dropped again and System 1 is back.
 
 public actor PokiPiLoop {
     public struct Outcome: Sendable {
@@ -65,7 +65,7 @@ public actor PokiPiLoop {
         if !apps.isEmpty { await finder.updateInventory(apps) }
 
         var stalls = 0
-        var forbidden: [String] = []
+        var forbidden: [PokiAction] = []
         var usedFallback = false
         var steps = 0
         var lastFingerprint = ""
@@ -81,18 +81,18 @@ public actor PokiPiLoop {
                 // A passcode, Apple Pay or a censored screen is the owner's (README 2d).
                 return Outcome(summary: "Bu ekran (şifre/ödeme) kullanıcıya devredildi.", steps: steps, usedFallback: usedFallback)
             }
-            let fingerprint = await StateGraph_fingerprint(before)
+            let fingerprint = await graph.fingerprintPublic(of: before)
             if fingerprint != lastFingerprint { stalls = 0; forbidden.removeAll() }
             lastFingerprint = fingerprint
 
             let action: PokiAction
             if stalls >= stallLimit {
-                // README 4: System 2. Long context cleared; one-line goal + the two
-                // failed moves marked YASAKLI.
+                // README 4: System 2. Long context cleared; one-line goal + the failed
+                // moves marked YASAKLI.
                 await memory.clearForFallback()
                 let fallback = try await model.decideFallback(
                     oneLineGoal: goalsFirstLine(goal),
-                    forbiddenMoves: forbidden.suffix(stallLimit).map(\.singleLine),
+                    forbiddenMoves: forbidden.map(\.singleLine),
                     elements: before.elements
                 )
                 action = fallback.action
@@ -125,12 +125,6 @@ public actor PokiPiLoop {
                 } else {
                     _ = try await finder.launchApp(named: query, driver: driver)
                 }
-            case .backtrack(let stage):
-                _ = stage
-                let target = await finder.lockedBundleId
-                let backtrack = await graph.nextBacktrackAction(elements: before.elements, targetBundleId: target)
-                try await gate.validate(backtrack)
-                try await apply(backtrack, on: before)
             default:
                 try await apply(action, on: before)
             }
@@ -140,14 +134,7 @@ public actor PokiPiLoop {
 
             // README 4: wait until the screen is still, then read it afresh.
             let after = try await reader.lookAfterMove()
-            let tapped: PokiElement? = {
-                if case .tap(let id) = action { return before.element(id) }
-                if case .doubleTap(let id) = action { return before.element(id) }
-                if case .longPress(let id, _) = action { return before.element(id) }
-                if case .pasteText(let id, _) = action { return before.element(id) }
-                if case .typeText(let id, _) = action { return before.element(id) }
-                return nil
-            }()
+            let tapped = tappedElement(of: action, in: before)
             let reflection = reflector.reflect(action: action, before: before, after: after, tappedElement: tapped)
 
             switch reflection.progress {
@@ -165,10 +152,8 @@ public actor PokiPiLoop {
                 if let fact = PokiCriticalNote.extract(from: after.elements) {
                     await memory.rememberCritical(fact)
                 }
-                if usedFallback {
-                    // System 2 solved the node: its heavy context goes, System 1 is back.
-                    usedFallback = false
-                }
+                // System 2 solved the node: its heavy context goes, System 1 is back.
+                usedFallback = false
             case .stalled:
                 stalls += 1
                 forbidden.append(action)
@@ -179,16 +164,27 @@ public actor PokiPiLoop {
             }
 
             // A type/paste whose text did not read back is a stall too.
-            if case .pasteText(_, let text) = action, !reflector.textLanded(text, in: tapped, after: after) {
-                stalls += 1
-                forbidden.append(action)
-            }
-            if case .typeText(_, let text) = action, !reflector.textLanded(text, in: tapped, after: after) {
-                stalls += 1
-                forbidden.append(action)
+            switch action {
+            case .pasteText(_, let text), .typeText(_, let text):
+                if !reflector.textLanded(text, in: tapped, after: after) {
+                    stalls += 1
+                    forbidden.append(action)
+                }
+            default:
+                break
             }
         }
         return Outcome(summary: "Maksimum adım sınırına ulaşıldı.", steps: steps, usedFallback: usedFallback)
+    }
+
+    private func tappedElement(of action: PokiAction, in snapshot: PokiSnapshot) -> PokiElement? {
+        switch action {
+        case .tap(let id), .doubleTap(let id), .longPress(let id, _),
+             .pasteText(let id, _), .typeText(let id, _):
+            return snapshot.element(id)
+        default:
+            return nil
+        }
     }
 
     /// Apply exactly one action. No chaining: each case is a single gesture.
@@ -212,11 +208,10 @@ public actor PokiPiLoop {
             try await driver.typeText(text)
         case .swipe(let from, let to):
             try await driver.swipe(from: from, to: to)
-        case .backtrack(let stage):
-            let el = snapshot.elements
+        case .backtrack:
+            // The 3-stage smart backtrack (README 3), starting where the graph is now.
             let target = await finder.lockedBundleId
-            let backtrack = await graph.nextBacktrackAction(elements: el, targetBundleId: target)
-            _ = stage
+            let backtrack = await graph.nextBacktrackAction(elements: snapshot.elements, targetBundleId: target)
             try await apply(backtrack, on: snapshot)
         case .launchApp, .waitForUser, .finish:
             break
@@ -227,14 +222,10 @@ public actor PokiPiLoop {
         let line = goal.split(whereSeparator: \.isNewline).first.map(String.init) ?? goal
         return String(line.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
     }
-
-    private func StateGraph_fingerprint(_ snapshot: PokiSnapshot) async -> String {
-        await graph.fingerprintPublic(of: snapshot)
-    }
 }
 
 public extension PokiStateGraph {
-    /// Fingerprint exposed for the loop (the actor's static helper is the same function).
+    /// Fingerprint exposed for the loop (same function as `StateGraph.fingerprint(of:)`).
     func fingerprintPublic(of snapshot: PokiSnapshot) -> String {
         var keys: [String] = []
         for e in snapshot.elements.prefix(60) {
